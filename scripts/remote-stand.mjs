@@ -1,19 +1,28 @@
 #!/usr/bin/env node
 import { execSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const ROOT_DIR = process.cwd();
 const COMPOSE_FILE = 'docker-compose.remote.yml';
 const REMOTE_HOST_IP = process.env.REMOTE_HOST_IP || '192.168.1.100';
-const REMOTE_DOCKER_HOST = process.env.REMOTE_DOCKER_HOST || `tcp://${REMOTE_HOST_IP}:2375`;
+const REMOTE_DOCKER_CONTEXT = process.env.REMOTE_DOCKER_CONTEXT || 'lemon-remote';
+const REMOTE_DOCKER_HOST = process.env.REMOTE_DOCKER_HOST || '';
+const STAGE_DIR = path.join(ROOT_DIR, '.docker-stage', '@lemon');
+const LEMON_ACTIONS_PACKAGES = path.resolve(ROOT_DIR, '../lemon-actions/packages');
+const LINKED_PACKAGES = [
+  { name: 'core-combinator', dir: 'core-combinator' },
+  { name: 'core-combinator-sdk', dir: 'core-combinator-sdk' },
+];
 
-const FRONTEND_SERVICES = ['feed-app', 'calendar-app', 'admin-cms'];
+const FRONTEND_SERVICES = ['feed-app', 'calendar-app', 'admin-cms', 'feed-watchers'];
 const ALL_SERVICES = ['postgres', 'backend', ...FRONTEND_SERVICES, 'gateway'];
 
 const SERVICE_FILTERS = {
   'feed-app': '@lenta/feed-app',
   'calendar-app': '@lenta/calendar-app',
   'admin-cms': 'lemon-seasons-admin',
+  'feed-watchers': '@lenta/feed-watchers',
 };
 
 function getRemoteDockerEnv(extra = {}) {
@@ -23,9 +32,44 @@ function getRemoteDockerEnv(extra = {}) {
   delete env.HTTPS_PROXY;
   delete env.http_proxy;
   delete env.https_proxy;
-  env.NO_PROXY = `${REMOTE_HOST_IP},localhost,127.0.0.1`;
-  env.DOCKER_HOST = REMOTE_DOCKER_HOST;
+  env.NO_PROXY = `${REMOTE_HOST_IP},localhost,127.0.0.1,100.72.50.18`;
+  if (REMOTE_DOCKER_HOST) {
+    env.DOCKER_HOST = REMOTE_DOCKER_HOST;
+  } else {
+    delete env.DOCKER_HOST;
+  }
   return env;
+}
+
+function stageLinkedPackages() {
+  fs.rmSync(path.join(ROOT_DIR, '.docker-stage'), { recursive: true, force: true });
+  fs.mkdirSync(STAGE_DIR, { recursive: true });
+
+  for (const pkg of LINKED_PACKAGES) {
+    const srcDir = path.join(LEMON_ACTIONS_PACKAGES, pkg.dir);
+    const dstDir = path.join(STAGE_DIR, pkg.name);
+    if (!fs.existsSync(path.join(srcDir, 'dist'))) {
+      throw new Error(`Missing dist/ for ${pkg.name} in ${srcDir}. Run build in lemon-actions first.`);
+    }
+    fs.mkdirSync(dstDir, { recursive: true });
+    fs.copyFileSync(path.join(srcDir, 'package.json'), path.join(dstDir, 'package.json'));
+    fs.cpSync(path.join(srcDir, 'dist'), path.join(dstDir, 'dist'), { recursive: true });
+
+    // Also mirror into workspace node_modules/@lemon so local NestJS runtime resolves identically
+    for (const nmBase of [
+      path.join(ROOT_DIR, 'node_modules', '@lemon', pkg.name),
+      path.join(ROOT_DIR, 'apps', 'backend', 'node_modules', '@lemon', pkg.name),
+    ]) {
+      fs.rmSync(nmBase, { recursive: true, force: true });
+      fs.mkdirSync(nmBase, { recursive: true });
+      fs.copyFileSync(path.join(srcDir, 'package.json'), path.join(nmBase, 'package.json'));
+      fs.cpSync(path.join(srcDir, 'dist'), path.join(nmBase, 'dist'), { recursive: true });
+    }
+  }
+}
+
+function cleanupStage() {
+  fs.rmSync(path.join(ROOT_DIR, '.docker-stage'), { recursive: true, force: true });
 }
 
 function runLocal(cmd, extraEnv = {}) {
@@ -38,7 +82,8 @@ function runLocal(cmd, extraEnv = {}) {
 }
 
 function runRemoteCompose(args, options = {}) {
-  const cmd = `docker compose -f ${COMPOSE_FILE} ${args}`;
+  const prefix = REMOTE_DOCKER_HOST ? 'docker' : `docker --context ${REMOTE_DOCKER_CONTEXT}`;
+  const cmd = `${prefix} compose -f ${COMPOSE_FILE} ${args}`;
   return execSync(cmd, {
     cwd: ROOT_DIR,
     stdio: options.silent ? 'pipe' : 'inherit',
@@ -76,12 +121,14 @@ function buildFrontendBundles(targets) {
 }
 
 function printStatus() {
+  const dockerTarget = REMOTE_DOCKER_HOST || `context:${REMOTE_DOCKER_CONTEXT} (${REMOTE_HOST_IP})`;
   console.log(`\n====================================================================`);
-  console.log(`🍋 LEMON SEASONS — УДАЛЁННЫЙ СТЕНД (${REMOTE_DOCKER_HOST})`);
+  console.log(`🍋 LEMON SEASONS — УДАЛЁННЫЙ СТЕНД (${dockerTarget})`);
   console.log(`====================================================================\n`);
   runRemoteCompose('ps -a');
   console.log(`\nТочки доступа:`);
   console.log(`  Feed App:     http://${REMOTE_HOST_IP}:5175`);
+  console.log(`  Feed Watchers:http://${REMOTE_HOST_IP}:5178`);
   console.log(`  Calendar App: http://${REMOTE_HOST_IP}:5174`);
   console.log(`  Admin CMS:    http://${REMOTE_HOST_IP}:5173`);
   console.log(`  Gateway:      http://${REMOTE_HOST_IP}:8090`);
@@ -92,6 +139,12 @@ function printStatus() {
 const COMMAND_HANDLERS = {
   status: () => {
     printStatus();
+  },
+
+  'sync:sdk': () => {
+    stageLinkedPackages();
+    cleanupStage();
+    console.log('✅ Synced @lemon/core-combinator and @lemon/core-combinator-sdk into node_modules/@lemon');
   },
 
   'db:up': () => {
@@ -110,7 +163,14 @@ const COMMAND_HANDLERS = {
     const withBuild = args.includes('--build');
     const flags = withBuild ? '--build ' : '';
     console.log(`🚀 Запуск удалённого backend на ${REMOTE_HOST_IP}...`);
-    runRemoteCompose(`up -d ${flags}backend`);
+    if (withBuild) {
+      stageLinkedPackages();
+    }
+    try {
+      runRemoteCompose(`up -d ${flags}backend`);
+    } finally {
+      cleanupStage();
+    }
     printStatus();
   },
 
@@ -118,8 +178,17 @@ const COMMAND_HANDLERS = {
     const targets = resolveRequestedServices(args);
     buildFrontendBundles(targets);
     const serviceList = targets.join(' ');
-    console.log(`🐳 Деплой на ${REMOTE_DOCKER_HOST}: ${serviceList || 'весь стек'}...`);
-    runRemoteCompose(`up -d --build ${serviceList}`.trim());
+    const dockerTarget = REMOTE_DOCKER_HOST || `context:${REMOTE_DOCKER_CONTEXT} (${REMOTE_HOST_IP})`;
+    const needsSdkStage = targets.length === 0 || targets.includes('backend');
+    if (needsSdkStage) {
+      stageLinkedPackages();
+    }
+    try {
+      console.log(`🐳 Деплой на ${dockerTarget}: ${serviceList || 'весь стек'}...`);
+      runRemoteCompose(`up -d --build ${serviceList}`.trim());
+    } finally {
+      cleanupStage();
+    }
     printStatus();
   },
 

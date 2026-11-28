@@ -20,7 +20,9 @@
     "forceConsistentCasingInFileNames": false,
     "noFallthroughCasesInSwitch": false,
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["src/*"],
+      "@lemon/core-combinator": ["../../../lemon-actions/packages/core-combinator/dist"],
+      "@lemon/core-combinator-sdk": ["../../../lemon-actions/packages/core-combinator-sdk/dist"]
     }
   },
   "include": ["src"],

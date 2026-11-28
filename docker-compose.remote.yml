@@ -44,12 +44,15 @@ services:
       DEVICE_ID: ${REMOTE_DEVICE_ID:-remote-stand}
       INSTANCE_ID: ${INSTANCE_ID:-7fd9695f-7745-4255-9a48-b503a04747ac}
       ENABLE_LOCAL_FS_WATCHER: "false"
+      LEMON_SHARD_PROJECT_SLUG: ${REMOTE_SHARD_PROJECT_SLUG:-lemon-seasons}
+      LEMON_PROJECTARIUM_URL: ${REMOTE_PROJECTARIUM_URL:-http://host.docker.internal:3000/api}
+      LEMON_CORE_COMBINATOR_URL: ${REMOTE_CORE_COMBINATOR_URL:-http://host.docker.internal:3000/api}
       LEMON_BUS_DRIVER: ${REMOTE_LEMON_BUS_DRIVER:-none}
       LEMON_BUS_URL: ${REMOTE_LEMON_BUS_URL:-}
       CORS_ORIGIN: "*"
       HTTP_PROXY: ${REMOTE_HTTP_PROXY:-http://host.docker.internal:20808}
       HTTPS_PROXY: ${REMOTE_HTTPS_PROXY:-http://host.docker.internal:20808}
-      NO_PROXY: "localhost,127.0.0.1,postgres"
+      NO_PROXY: "localhost,127.0.0.1,postgres,host.docker.internal,192.168.1.100,100.72.50.18"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: ["sh", "-c", "npx prisma migrate deploy && node dist/main.js"]
@@ -115,6 +118,21 @@ services:
         limits:
           memory: 64M
 
+  feed-watchers:
+    build:
+      context: .
+      dockerfile: apps/feed-watchers/Dockerfile
+    container_name: lemon-seasons-watchers-ui
+    restart: unless-stopped
+    ports:
+      - "5178:80"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
   gateway:
     build:
       context: .
@@ -130,6 +148,7 @@ services:
       - feed-app
       - calendar-app
       - admin-cms
+      - feed-watchers
     deploy:
       resources:
         limits:

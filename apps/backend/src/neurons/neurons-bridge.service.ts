@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { CoreCombinatorClient, ResolvedProjectShard } from '@lemon/core-combinator-sdk';
 import { PrismaService } from '../prisma/prisma.service';
 import { TopologyService } from '../topology/topology.service';
 import { EventsSseService } from '../events/events-sse.service';
@@ -13,27 +14,57 @@ export interface CombinatorNeuronSummary {
   contextFlowId?: string;
 }
 
+export type CombinatorClientResolver = (options: {
+  projectSlug: string;
+  projectariumUrl: string;
+  fallbackBaseUrl: string;
+}) => Promise<CoreCombinatorClient>;
+
 @Injectable()
 export class NeuronsBridgeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(NeuronsBridgeService.name);
-  public readonly combinatorUrl: string;
+  public readonly projectSlug: string;
+  public readonly projectariumUrl: string;
+  public readonly fallbackCombinatorUrl: string;
   public readonly mediaHubUrl: string;
 
   private initTimer: NodeJS.Timeout | null = null;
+  private combinatorClient: CoreCombinatorClient | null = null;
+  private shardResolution?: ResolvedProjectShard;
+  private resolvedCombinatorUrl: string;
   private combinatorSynced = false;
   private registeredNeurons: Record<string, CombinatorNeuronSummary> = {};
+  private clientResolver: CombinatorClientResolver = (opts) => CoreCombinatorClient.forProject(opts);
 
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly topologyService?: TopologyService,
     @Optional() private readonly eventsSseService?: EventsSseService,
   ) {
-    this.combinatorUrl = (
+    this.projectSlug = (process.env.LEMON_SHARD_PROJECT_SLUG || 'lemon-seasons')
+      .trim()
+      .toLowerCase();
+    this.fallbackCombinatorUrl = (
       process.env.LEMON_CORE_COMBINATOR_URL || 'http://127.0.0.1:3000/api'
     ).replace(/\/+$/, '');
-    this.mediaHubUrl = (
-      process.env.LEMON_MEDIA_HUB_URL || 'http://127.0.0.1:3005'
+    this.projectariumUrl = (
+      process.env.LEMON_PROJECTARIUM_URL || this.fallbackCombinatorUrl
     ).replace(/\/+$/, '');
+    this.resolvedCombinatorUrl = this.fallbackCombinatorUrl;
+    this.mediaHubUrl = (process.env.LEMON_MEDIA_HUB_URL || 'http://127.0.0.1:3005').replace(
+      /\/+$/,
+      '',
+    );
+  }
+
+  get combinatorUrl(): string {
+    return this.resolvedCombinatorUrl;
+  }
+
+  /** Allows tests to override shard resolution cleanly without breaking Nest DI. */
+  setClientResolver(resolver: CombinatorClientResolver): void {
+    this.clientResolver = resolver;
+    this.combinatorClient = null;
   }
 
   onModuleInit(): void {
@@ -51,185 +82,157 @@ export class NeuronsBridgeService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async resolveClient(forceRefresh = false): Promise<CoreCombinatorClient> {
+    if (this.combinatorClient && !forceRefresh) {
+      return this.combinatorClient;
+    }
+
+    const client = await this.clientResolver({
+      projectSlug: this.projectSlug,
+      projectariumUrl: this.projectariumUrl,
+      fallbackBaseUrl: this.fallbackCombinatorUrl,
+    });
+    this.combinatorClient = client;
+    this.shardResolution = client.shardResolution;
+    this.resolvedCombinatorUrl = client.baseUrl;
+    return client;
+  }
+
   /**
-   * Idempotently registers Lemon Seasons composite neurons in Core Combinator
-   * so the platform orchestrates DB mutations, topology snapshots, ingest, and media.
+   * Idempotently registers Lemon Seasons composite neurons on the resolved Project Shard
+   * (`seasons.*` valid ltree paths via `CoreCombinatorClient.forProject('lemon-seasons')`).
    */
   async ensureCompositeNeurons(): Promise<{
     synced: boolean;
     combinatorUrl: string;
+    projectSlug: string;
+    shardMode: string;
+    shardId: string | null;
     neurons: CombinatorNeuronSummary[];
     error?: string;
   }> {
     try {
-      const specs: Array<{
-        key: CombinatorNeuronSummary['key'];
-        name: string;
-        path: string;
-        flows: Array<{
-          type: string;
-          name: string;
-          config: Record<string, any> | null;
-          isExclusive?: boolean;
-          orchestratorRules?: Record<string, any>;
-        }>;
-      }> = [
+      const client = await this.resolveClient(true);
+
+      const definitions = [
         {
-          key: 'dbGateway',
-          name: 'Seasons PostgreSQL Gateway',
-          path: '/seasons/db-gateway',
-          flows: [
-            {
-              type: 'CONTEXT',
-              name: 'Seasons DB Gateway Context',
-              config: {
-                service: 'lemon-lenta-backend',
-                storage: 'postgresql+prisma',
-                endpoints: [
-                  '/api/v1/topology',
-                  '/api/v1/streams/:slug/notes',
-                  '/api/v1/feeds/:slug/notes',
-                  '/api/v1/notes/ingest',
-                  '/api/v1/events/stream',
-                ],
+          key: 'dbGateway' as const,
+          def: {
+            name: 'Seasons PostgreSQL Gateway',
+            path: 'seasons.db_gateway',
+            flows: {
+              context: {
+                name: 'Seasons DB Gateway Context',
+                config: {
+                  service: 'lemon-seasons-backend',
+                  storage: 'postgresql+prisma',
+                  endpoints: [
+                    '/api/v1/topology',
+                    '/api/v1/streams/:slug/notes',
+                    '/api/v1/feeds/:slug/notes',
+                    '/api/v1/notes/ingest',
+                    '/api/v1/events/stream',
+                  ],
+                },
               },
+              observer: { name: 'Seasons DB Mutation Telemetry' },
             },
-            { type: 'OBSERVER', name: 'Seasons DB Mutation Telemetry', config: null },
-          ],
+          },
         },
         {
-          key: 'topology',
-          name: 'Seasons Topology & Streams',
-          path: '/seasons/topology',
-          flows: [
-            {
-              type: 'CONTEXT',
-              name: 'Seasons Topology Context',
-              config: { capabilities: ['streams', 'feeds', 'dateBuckets', 'sse-patches'] },
+          key: 'topology' as const,
+          def: {
+            name: 'Seasons Topology & Streams',
+            path: 'seasons.topology',
+            flows: {
+              context: {
+                name: 'Seasons Topology Context',
+                config: { capabilities: ['streams', 'feeds', 'dateBuckets', 'sse-patches'] },
+              },
+              timer: { name: 'Seasons Topology Heartbeat', intervalSeconds: 30 },
+              observer: { name: 'Seasons Topology Telemetry' },
             },
-            { type: 'TIMER', name: 'Seasons Topology Heartbeat', config: { intervalSeconds: 30 } },
-            { type: 'OBSERVER', name: 'Seasons Topology Telemetry', config: null },
-          ],
+          },
         },
         {
-          key: 'ingest',
-          name: 'Seasons Note Ingest Flow',
-          path: '/seasons/ingest',
-          flows: [
-            {
-              type: 'CONTEXT',
-              name: 'Seasons Ingest Context',
-              config: { pipeline: 'ingest -> postgres-upsert -> topology-diff -> sse' },
-            },
-            {
-              type: 'BATCH',
-              name: 'Seasons Ingest Batch',
-              config: {
+          key: 'ingest' as const,
+          def: {
+            name: 'Seasons Note Ingest Flow',
+            path: 'seasons.ingest',
+            flows: {
+              context: {
+                name: 'Seasons Ingest Context',
+                config: { pipeline: 'ingest -> postgres-upsert -> topology-diff -> sse' },
+              },
+              batch: {
+                name: 'Seasons Ingest Batch',
                 maxBatchSize: 15,
                 maxWaitSeconds: 30,
                 idleTimeoutSeconds: 5,
                 deduplicationKey: 'externalId',
-                pendingCount: 0,
               },
+              mutex: {
+                name: 'Seasons Ingest Mutex',
+                isExclusive: false,
+                onConflict: 'queue' as const,
+                leaseTimeoutSeconds: 90,
+              },
+              observer: { name: 'Seasons Ingest Telemetry' },
             },
-            {
-              type: 'MUTEX',
-              name: 'Seasons Ingest Mutex',
-              config: null,
-              isExclusive: false,
-              orchestratorRules: { onConflict: 'queue', leaseTimeoutSeconds: 90 },
-            },
-            { type: 'OBSERVER', name: 'Seasons Ingest Telemetry', config: null },
-          ],
+          },
         },
         {
-          key: 'media',
-          name: 'Seasons Note Media Bridge',
-          path: '/seasons/media',
-          flows: [
-            {
-              type: 'CONTEXT',
-              name: 'Seasons Media Hub Bridge Context',
-              config: {
-                mediaHubUrl: this.mediaHubUrl,
-                pipeline: 'media-hub -> note-image-attach -> sse',
+          key: 'media' as const,
+          def: {
+            name: 'Seasons Note Media Bridge',
+            path: 'seasons.media',
+            flows: {
+              context: {
+                name: 'Seasons Media Hub Bridge Context',
+                config: {
+                  mediaHubUrl: this.mediaHubUrl,
+                  pipeline: 'media-hub -> note-image-attach -> sse',
+                },
               },
+              observer: { name: 'Seasons Media Telemetry' },
             },
-            { type: 'OBSERVER', name: 'Seasons Media Telemetry', config: null },
-          ],
+          },
         },
       ];
 
-      const folders = await this.combinatorRequest<Array<{ id: string; path: string }>>(
-        'GET',
-        '/folders',
-      );
-
-      for (const spec of specs) {
-        let folder = folders.find((f) => f.path === spec.path);
-        if (!folder) {
-          folder = await this.combinatorRequest<{ id: string; path: string }>(
-            'POST',
-            '/folders',
-            { name: spec.name, parentId: null, profileId: null },
-          );
-        }
-
-        const existingFlows = await this.combinatorRequest<
-          Array<{ id: string; type: string; name: string }>
-        >('GET', `/flows?folderId=${encodeURIComponent(folder.id)}`);
-
-        let observerFlowId: string | undefined;
-        let contextFlowId: string | undefined;
-
-        for (const flowSpec of spec.flows) {
-          let flow = existingFlows.find(
-            (f) => f.type === flowSpec.type || f.name === flowSpec.name,
-          );
-          if (!flow) {
-            flow = await this.combinatorRequest<{ id: string; type: string; name: string }>(
-              'POST',
-              '/flows',
-              {
-                name: flowSpec.name,
-                type: flowSpec.type,
-                isExclusive: flowSpec.isExclusive ?? false,
-                folderId: folder.id,
-                profileId: null,
-                config: flowSpec.config,
-                orchestratorRules: flowSpec.orchestratorRules,
-              },
-            );
-          }
-          if (flow.type === 'OBSERVER') observerFlowId = flow.id;
-          if (flow.type === 'CONTEXT') contextFlowId = flow.id;
-        }
-
-        this.registeredNeurons[spec.key] = {
-          key: spec.key,
-          path: spec.path,
-          folderId: folder.id,
-          observerFlowId,
-          contextFlowId,
+      for (const item of definitions) {
+        const instance = await client.neurons.ensureCompositeNeuron(item.def);
+        this.registeredNeurons[item.key] = {
+          key: item.key,
+          path: instance.neuron.path,
+          folderId: instance.neuron.id,
+          observerFlowId: instance.flows.observer?.id,
+          contextFlowId: instance.flows.context?.id,
         };
       }
 
       this.combinatorSynced = true;
       this.logger.log(
-        `🧠 Synced ${Object.keys(this.registeredNeurons).length} Lemon Seasons composite neurons with Core Combinator`,
+        `🧠 Synced ${Object.keys(this.registeredNeurons).length} Lemon Seasons composite neurons (${this.projectSlug} -> ${this.shardResolution?.mode || 'shared-logical'} @ ${this.resolvedCombinatorUrl})`,
       );
       return {
         synced: true,
-        combinatorUrl: this.combinatorUrl,
+        combinatorUrl: this.resolvedCombinatorUrl,
+        projectSlug: this.projectSlug,
+        shardMode: this.shardResolution?.mode || 'shared-logical',
+        shardId: (this.shardResolution?.shard?.shardId as string) || null,
         neurons: Object.values(this.registeredNeurons),
       };
     } catch (error) {
       this.combinatorSynced = false;
       const msg = error instanceof Error ? error.message : String(error);
-      this.logger.debug(`Core Combinator sync deferred (${this.combinatorUrl}): ${msg}`);
+      this.logger.debug(`Core Combinator sync deferred (${this.resolvedCombinatorUrl}): ${msg}`);
       return {
         synced: false,
-        combinatorUrl: this.combinatorUrl,
+        combinatorUrl: this.resolvedCombinatorUrl,
+        projectSlug: this.projectSlug,
+        shardMode: this.shardResolution?.mode || 'shared-logical',
+        shardId: (this.shardResolution?.shard?.shardId as string) || null,
         neurons: Object.values(this.registeredNeurons),
         error: msg,
       };
@@ -303,7 +306,11 @@ export class NeuronsBridgeService implements OnModuleInit, OnModuleDestroy {
       },
       sse: this.eventsSseService?.getSubscriberStats() ?? { activeSubscribers: 0 },
       combinator: {
-        url: this.combinatorUrl,
+        url: this.resolvedCombinatorUrl,
+        projectariumUrl: this.projectariumUrl,
+        projectSlug: this.projectSlug,
+        shardMode: this.shardResolution?.mode || 'shared-logical',
+        shardId: (this.shardResolution?.shard?.shardId as string) || null,
         synced: this.combinatorSynced,
         neurons: Object.values(this.registeredNeurons),
       },
@@ -324,7 +331,8 @@ export class NeuronsBridgeService implements OnModuleInit, OnModuleDestroy {
     if (!flowId) return;
 
     try {
-      await this.combinatorRequest('POST', `/flows/${encodeURIComponent(flowId)}/events`, {
+      const client = await this.resolveClient();
+      await client.chronicle.emit(flowId, {
         eventType,
         source: 'lemon-seasons-backend',
         payload,
@@ -332,26 +340,5 @@ export class NeuronsBridgeService implements OnModuleInit, OnModuleDestroy {
     } catch {
       // Best-effort telemetry: never block database mutations
     }
-  }
-
-  private async combinatorRequest<T = any>(
-    method: string,
-    path: string,
-    body?: unknown,
-  ): Promise<T> {
-    const res = await fetch(`${this.combinatorUrl}${path}`, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(4000),
-    });
-
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} on ${path}`);
-    }
-    return (await res.json()) as T;
   }
 }

@@ -13,6 +13,14 @@ export default defineConfig({
   resolve: {
     alias: {
       '@lenta/shared': path.resolve(import.meta.dirname, '../../packages/shared/src'),
+      '@lemon/core-combinator': path.resolve(
+        import.meta.dirname,
+        '../../../lemon-actions/packages/core-combinator/dist/index.js',
+      ),
+      '@lemon/core-combinator-sdk': path.resolve(
+        import.meta.dirname,
+        '../../../lemon-actions/packages/core-combinator-sdk/dist/index.js',
+      ),
       '@': path.resolve(import.meta.dirname, 'src'),
     },
   },

@@ -54,4 +54,6 @@ test_*.png
 apps/mobile-tauri/src-tauri/target
 apps/mobile-tauri/src-tauri/gen/schemas
 .instance-id
+.docker-stage/
+
 

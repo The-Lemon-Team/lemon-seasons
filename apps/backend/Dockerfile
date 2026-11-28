@@ -15,6 +15,11 @@ COPY apps/backend/prisma/schema.prisma ./apps/backend/prisma/schema.prisma
 
 RUN pnpm install --frozen-lockfile
 
+COPY .docker-stage ./docker-stage
+RUN mkdir -p /app/node_modules/@lemon /app/apps/backend/node_modules/@lemon \
+ && cp -r /app/docker-stage/@lemon/* /app/node_modules/@lemon/ \
+ && cp -r /app/docker-stage/@lemon/* /app/apps/backend/node_modules/@lemon/
+
 COPY packages/shared ./packages/shared
 COPY packages/tsconfig ./packages/tsconfig
 COPY packages/lemon-bus ./packages/lemon-bus
@@ -43,6 +48,8 @@ COPY --from=builder /app/packages/seasons-neurons/dist ./packages/seasons-neuron
 COPY --from=builder /app/apps/backend/dist ./apps/backend/dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/apps/backend/node_modules ./apps/backend/node_modules
+COPY --from=builder /app/node_modules/@lemon ./node_modules/@lemon
+COPY --from=builder /app/apps/backend/node_modules/@lemon ./apps/backend/node_modules/@lemon
 COPY --from=builder /app/apps/backend/package.json ./apps/backend/package.json
 COPY --from=builder /app/apps/backend/prisma ./apps/backend/prisma
 
