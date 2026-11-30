@@ -172,12 +172,21 @@ export class CreateNoteDto {
   @IsOptional()
   parentNoteId?: string;
 
-  @ApiPropertyOptional({ description: 'Resonance score percentage (0-100)', example: 88 })
+  @ApiPropertyOptional({ description: 'Resonance score / likes score', example: 88 })
   @IsInt()
   @Min(0)
-  @Max(100)
   @IsOptional()
   resonanceScore?: number;
+
+  @ApiPropertyOptional({ description: 'If true on update, saves the previous note state into NoteVersion before overwriting' })
+  @IsBoolean()
+  @IsOptional()
+  createVersion?: boolean;
+
+  @ApiPropertyOptional({ description: 'Optional version commit message when snapshotting NoteVersion' })
+  @IsString()
+  @IsOptional()
+  commitMessage?: string;
 
   @ApiPropertyOptional({
     description: 'Array of TaxonomyNode IDs or Ltree paths to associate with this note',

@@ -168,6 +168,14 @@ export class NotesIngestService {
       hashtags: combinedTags,
       folder,
       processingStatus: 'COMPLETED',
+      resonanceScore:
+        typeof (dto as any).resonanceScore === 'number'
+          ? (dto as any).resonanceScore
+          : typeof mergedMetadata?.tops?.likesTotal === 'number'
+            ? mergedMetadata.tops.likesTotal
+            : undefined,
+      createVersion: Boolean((dto as any).createVersion || mergedMetadata?.tops?.trackRevisions),
+      commitMessage: (dto as any).commitMessage || mergedMetadata?.tops?.commitMessage,
       metadata: mergedMetadata,
     };
 

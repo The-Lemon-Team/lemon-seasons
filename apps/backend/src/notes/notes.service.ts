@@ -38,6 +38,7 @@ import { NotesMediaService } from './notes-media.service';
 import { NotesShareService } from './notes-share.service';
 import { NotesCacheService } from './notes-cache.service';
 import { NotesQueryBuilder } from './notes-query.builder';
+import { NotesTopsService } from './notes-tops.service';
 import { NOTE_INCLUDE_DEFAULT, NOTE_SELECT_FIELDS } from './notes.constants';
 
 @Injectable()
@@ -55,6 +56,7 @@ export class NotesService implements OnModuleInit {
     private notesCacheService: NotesCacheService,
     private notesQueryBuilder: NotesQueryBuilder,
     @Optional() private eventEmitter?: EventEmitter2,
+    @Optional() private notesTopsService?: NotesTopsService,
   ) {}
 
   async onModuleInit() {
@@ -120,6 +122,7 @@ export class NotesService implements OnModuleInit {
     } catch (e: any) {
       this.logger.warn(`Folder path backfill skipped: ${e.message}`);
     }
+    await this.notesTopsService?.ensureTopsSchema();
   }
 
   async create(createNoteDto: CreateNoteDto, viewer?: RequestUser) {
@@ -512,9 +515,14 @@ export class NotesService implements OnModuleInit {
       }
     }
 
+    const snapshotted = this.notesTopsService
+      ? await this.notesTopsService.snapshotVersionIfNeeded(current as any, updateNoteDto as any)
+      : false;
+
     const updatedNote = await this.prisma.note.update({
       where: { id },
       data: {
+        ...(snapshotted ? { version: { increment: 1 } } : {}),
         ...(updateNoteDto.title ? { title: updateNoteDto.title } : {}),
         ...(updateNoteDto.description !== undefined ? { description: updateNoteDto.description } : {}),
         ...(updateNoteDto.type ? { type: updateNoteDto.type as any } : {}),

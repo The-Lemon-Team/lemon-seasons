@@ -212,12 +212,12 @@ export class QueryNotesDto {
   offset?: number;
 
   @ApiPropertyOptional({
-    description: 'Sort field: startDate, type, folder, title',
-    enum: ['startDate', 'type', 'folder', 'title'],
+    description: 'Sort field: startDate, type, folder, title, resonanceScore, updatedAt',
+    enum: ['startDate', 'type', 'folder', 'title', 'resonanceScore', 'updatedAt'],
   })
   @IsString()
   @IsOptional()
-  sortBy?: 'startDate' | 'type' | 'folder' | 'title';
+  sortBy?: 'startDate' | 'type' | 'folder' | 'title' | 'resonanceScore' | 'updatedAt';
 
   @ApiPropertyOptional({
     description: 'Sort order: asc or desc',

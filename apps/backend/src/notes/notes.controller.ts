@@ -22,6 +22,7 @@ import type { Response } from 'express';
 import { FilesInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiResponse, ApiConsumes, ApiBody } from '@nestjs/swagger';
 import { NotesService } from './notes.service';
+import { NotesTopsService, TopsLikeWindow } from './notes-tops.service';
 import { CreateNoteDto } from './dto/create-note.dto';
 import { QuickShareNoteDto } from './dto/quick-share-note.dto';
 import { UpdateNoteDto } from './dto/update-note.dto';
@@ -50,6 +51,7 @@ export class NotesController {
     private readonly notesService: NotesService,
     private readonly notesIngestService: NotesIngestService,
     private readonly linkMetadataService: LinkMetadataService,
+    private readonly notesTopsService: NotesTopsService,
   ) {}
 
   @Post('ingest')
@@ -158,6 +160,41 @@ export class NotesController {
   @ApiOperation({ summary: 'Get a specific note by ID' })
   findOne(@Param('id') id: string, @CurrentUser() user?: RequestUser) {
     return this.notesService.findOne(id, user?.isAdmin ?? false, user);
+  }
+
+  @Get(':id/versions')
+  @ApiOperation({ summary: 'List NoteVersion revision history for a note (used by Living Record Tops)' })
+  listVersions(@Param('id') id: string) {
+    return this.notesTopsService.listVersions(id);
+  }
+
+  @Get(':id/likes')
+  @ApiOperation({ summary: 'List time-stamped likes and patron breakdown for a note' })
+  listLikes(
+    @Param('id') id: string,
+    @Query('window') window?: TopsLikeWindow,
+  ) {
+    return this.notesTopsService.listLikes(id, window || 'all');
+  }
+
+  @Post(':id/likes')
+  @UseGuards(AuthenticatedWriteGuard)
+  @ApiOperation({ summary: 'Add a time-stamped character like to a note and update resonanceScore' })
+  addLike(
+    @Param('id') id: string,
+    @Body() dto: { actorId: string; weight?: number; noteText?: string },
+  ) {
+    if (!dto?.actorId?.trim()) {
+      throw new BadRequestException('actorId is required');
+    }
+    return this.notesTopsService.addLike(id, dto);
+  }
+
+  @Delete(':id/likes/:likeId')
+  @UseGuards(AuthenticatedWriteGuard)
+  @ApiOperation({ summary: 'Remove a specific time-stamped like and recalculate resonanceScore' })
+  removeLike(@Param('id') id: string, @Param('likeId') likeId: string) {
+    return this.notesTopsService.removeLike(id, likeId);
   }
 
   @Get(':id/shares')

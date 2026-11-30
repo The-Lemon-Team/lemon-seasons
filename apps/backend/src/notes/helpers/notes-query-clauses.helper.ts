@@ -215,6 +215,12 @@ export function buildNotesOrderBy(query: QueryNotesDto): Prisma.NoteOrderByWithR
   if (sortBy === 'startDate') {
     return [{ startDate: direction }, { id: 'desc' }];
   }
+  if (sortBy === 'resonanceScore') {
+    return [{ resonanceScore: { sort: direction, nulls: 'last' } }, { updatedAt: 'desc' }];
+  }
+  if (sortBy === 'updatedAt') {
+    return [{ updatedAt: direction }, { id: 'desc' }];
+  }
 
   return [{ startDate: 'desc' }];
 }

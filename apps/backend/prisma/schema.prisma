@@ -85,6 +85,7 @@ model Note {
   ingestionFiles IngestionFile[]
   workspacePins  WorkspacePin[]
   shares         NoteShare[]
+  likeEvents     NoteLikeEvent[]
 
   @@index([startDate, endDate])
   @@index([deletedAt, startDate(sort: Desc)])
@@ -245,6 +246,19 @@ model NoteVersion {
   @@index([noteId])
   @@index([noteId, createdAt(sort: Desc)])
   @@index([commitHash])
+}
+
+model NoteLikeEvent {
+  id        String   @id @default(uuid())
+  noteId    String
+  actorId   String
+  weight    Int      @default(1)
+  noteText  String?
+  createdAt DateTime @default(now())
+  note      Note     @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  @@index([noteId, createdAt(sort: Desc)])
+  @@index([actorId, createdAt(sort: Desc)])
 }
 
 model User {

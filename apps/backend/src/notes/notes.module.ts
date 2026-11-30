@@ -11,6 +11,7 @@ import { NotesMediaService } from './notes-media.service';
 import { NotesShareService } from './notes-share.service';
 import { NotesCacheService } from './notes-cache.service';
 import { NotesQueryBuilder } from './notes-query.builder';
+import { NotesTopsService } from './notes-tops.service';
 import { SerperImageSearchService } from './services/serper-image-search.service';
 import { LinkMetadataService } from './services/link-metadata.service';
 import { KeysModule } from '../keys/keys.module';
@@ -28,6 +29,7 @@ import { StreamsModule } from '../streams/streams.module';
     NotesShareService,
     NotesCacheService,
     NotesQueryBuilder,
+    NotesTopsService,
     SerperImageSearchService,
     LinkMetadataService,
   ],
@@ -40,6 +42,7 @@ import { StreamsModule } from '../streams/streams.module';
     NotesShareService,
     NotesCacheService,
     NotesQueryBuilder,
+    NotesTopsService,
     SerperImageSearchService,
     LinkMetadataService,
   ],
