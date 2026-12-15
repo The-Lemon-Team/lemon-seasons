@@ -21,16 +21,23 @@ import {
   saveCustomUrls,
   saveNetworkMode,
 } from '../networkEnv';
+import { notifyHaptic, tapHaptic } from '@lemon/mobile-shell';
 import {
+  createFeedSetItem,
   findMatchingFeedSet,
+  hydrateSavedFeedSetsFromNative,
+  loadActiveFeedSetId,
   loadRecentWatchers,
   loadSavedFeedSets,
   loadSelectedWatchers,
   normalizeSlugList,
   recordRecentWatchers,
+  sameSlugSet,
   SavedFeedSet,
+  saveActiveFeedSetId,
   saveSavedFeedSets,
   saveSelectedWatchers,
+  updateFeedSetItem,
 } from '../feedSets';
 
 const PAGE_SIZE = 25;
@@ -73,6 +80,12 @@ export function useMobileWatchers() {
     loadSelectedWatchers()
   );
   const [savedFeedSets, setSavedFeedSets] = useState<SavedFeedSet[]>(() => loadSavedFeedSets());
+  const [activeFeedSetId, setActiveFeedSetIdState] = useState<string | null>(() => {
+    const savedId = loadActiveFeedSetId();
+    if (!savedId) return null;
+    return loadSavedFeedSets().some((s) => s.id === savedId) ? savedId : null;
+  });
+  const [lastSavedSetId, setLastSavedSetId] = useState<string | null>(null);
   const [recentWatchers, setRecentWatchers] = useState<string[]>(() => loadRecentWatchers());
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
@@ -142,63 +155,130 @@ export function useMobileWatchers() {
     [customUrls, showToast]
   );
 
-  const setSelectedCategory = useCallback((slug: string) => {
-    setSelectedCategoryState(slug);
-    setSelectedWatchersState((prev) => {
-      if (prev.length === 0) return prev;
-      saveSelectedWatchers([]);
-      return [];
-    });
+  const setActiveFeedSetId = useCallback((id: string | null) => {
+    setActiveFeedSetIdState(id);
+    saveActiveFeedSetId(id);
   }, []);
 
+  // Hydrate presets from Capacitor Preferences on native Android when localStorage is empty
+  useEffect(() => {
+    if (savedFeedSets.length > 0) return;
+    let cancelled = false;
+    void hydrateSavedFeedSetsFromNative().then((nativeSets) => {
+      if (!cancelled && nativeSets && nativeSets.length > 0) {
+        setSavedFeedSets(nativeSets);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!lastSavedSetId) return;
+    const timer = window.setTimeout(() => setLastSavedSetId(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [lastSavedSetId]);
+
+  const setSelectedCategory = useCallback(
+    (slug: string) => {
+      setSelectedCategoryState(slug);
+      setActiveFeedSetId(null);
+      setSelectedWatchersState((prev) => {
+        if (prev.length === 0) return prev;
+        saveSelectedWatchers([]);
+        return [];
+      });
+    },
+    [setActiveFeedSetId]
+  );
+
   const setSelectedWatchers = useCallback(
-    (slugs: string[], toastLabel?: string) => {
+    (
+      slugs: string[],
+      toastLabel?: string,
+      options?: { presetId?: string | null; keepActivePreset?: boolean }
+    ) => {
       const normalized = normalizeSlugList(slugs);
       saveSelectedWatchers(normalized);
       setSelectedWatchersState(normalized);
-      if (normalized.length > 0) {
+      if (normalized.length === 0) {
+        setActiveFeedSetId(null);
+      } else {
         setSelectedCategoryState('');
         setRecentWatchers((prev) => recordRecentWatchers(prev, normalized));
+        if (options?.presetId !== undefined) {
+          setActiveFeedSetId(options.presetId);
+        } else if (!options?.keepActivePreset) {
+          const matched = findMatchingFeedSet(normalized, savedFeedSets);
+          setActiveFeedSetId(matched ? matched.id : null);
+        }
         if (toastLabel) {
           showToast(toastLabel, 'info');
         }
       }
     },
-    [showToast]
+    [savedFeedSets, setActiveFeedSetId, showToast]
   );
 
   const selectSingleWatcher = useCallback(
     (slug: string, title?: string) => {
-      setSelectedWatchers([slug], title ? `Фид: ${title}` : undefined);
+      setSelectedWatchers([slug], title ? `Фид: ${title}` : undefined, {
+        keepActivePreset: Boolean(activeFeedSetId),
+      });
     },
-    [setSelectedWatchers]
+    [activeFeedSetId, setSelectedWatchers]
   );
 
   const clearSelectedWatchers = useCallback(() => {
     saveSelectedWatchers([]);
     setSelectedWatchersState([]);
-  }, []);
+    setActiveFeedSetId(null);
+  }, [setActiveFeedSetId]);
 
   const saveFeedSet = useCallback(
-    (name: string, slugs: string[]) => {
-      const cleanName = name.trim();
-      const normalized = normalizeSlugList(slugs);
-      if (!cleanName || normalized.length === 0) return null;
-      const created: SavedFeedSet = {
-        id: `set_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: cleanName,
-        slugs: normalized,
-        createdAt: new Date().toISOString(),
-      };
+    (name: string, slugs: string[], emoji?: string) => {
+      const created = createFeedSetItem({ name, emoji, slugs });
+      if (!created) return null;
       setSavedFeedSets((prev) => {
-        const next = [created, ...prev.filter((s) => s.name.toLowerCase() !== cleanName.toLowerCase())];
+        const next = [created, ...prev.filter((s) => s.name.toLowerCase() !== created.name.toLowerCase())];
         saveSavedFeedSets(next);
         return next;
       });
-      showToast(`Набор «${cleanName}» сохранён`, 'success');
+      setActiveFeedSetId(created.id);
+      setLastSavedSetId(created.id);
+      void notifyHaptic('success');
+      showToast(`Папка «${created.name}» сохранена`, 'success');
       return created;
     },
-    [showToast]
+    [setActiveFeedSetId, showToast]
+  );
+
+  const resaveFeedSet = useCallback(
+    (id: string, slugs?: string[], patch?: { name?: string; emoji?: string }) => {
+      const target = savedFeedSets.find((s) => s.id === id);
+      if (!target) return null;
+      const nextSlugs = normalizeSlugList(slugs ?? selectedWatchers);
+      if (nextSlugs.length === 0) return null;
+      const updated = updateFeedSetItem(target, { ...patch, slugs: nextSlugs });
+      setSavedFeedSets((prev) => {
+        const next = prev.map((s) => (s.id === id ? updated : s));
+        saveSavedFeedSets(next);
+        return next;
+      });
+      setActiveFeedSetId(updated.id);
+      setLastSavedSetId(updated.id);
+      if (slugs !== undefined) {
+        saveSelectedWatchers(updated.slugs);
+        setSelectedWatchersState(updated.slugs);
+        setSelectedCategoryState('');
+      }
+      void notifyHaptic('success');
+      showToast(`Папка «${updated.name}» обновлена (${updated.slugs.length})`, 'success');
+      return updated;
+    },
+    [savedFeedSets, selectedWatchers, setActiveFeedSetId, showToast]
   );
 
   const deleteFeedSet = useCallback(
@@ -208,15 +288,52 @@ export function useMobileWatchers() {
         saveSavedFeedSets(next);
         return next;
       });
-      showToast('Набор удалён', 'info');
+      if (activeFeedSetId === id) {
+        setActiveFeedSetId(null);
+      }
+      void tapHaptic();
+      showToast('Папка-пресет удалена', 'info');
     },
-    [showToast]
+    [activeFeedSetId, setActiveFeedSetId, showToast]
   );
 
-  const activeFeedSet = useMemo(
-    () => findMatchingFeedSet(selectedWatchers, savedFeedSets),
-    [selectedWatchers, savedFeedSets]
+  const activeFeedSet = useMemo(() => {
+    if (activeFeedSetId) {
+      const anchored = savedFeedSets.find((s) => s.id === activeFeedSetId);
+      if (anchored) return anchored;
+    }
+    return findMatchingFeedSet(selectedWatchers, savedFeedSets) || null;
+  }, [activeFeedSetId, selectedWatchers, savedFeedSets]);
+
+  const isFeedSetDirty = useMemo(() => {
+    if (!activeFeedSet || selectedWatchers.length === 0) return false;
+    return !sameSlugSet(selectedWatchers, activeFeedSet.slugs);
+  }, [activeFeedSet, selectedWatchers]);
+
+  const selectFeedSet = useCallback(
+    (id: string) => {
+      const preset = savedFeedSets.find((s) => s.id === id);
+      if (!preset) return;
+      void tapHaptic();
+      if (activeFeedSet?.id === preset.id && !isFeedSetDirty) {
+        clearSelectedWatchers();
+        showToast('Показаны все фиды', 'info');
+        return;
+      }
+      setSelectedWatchers(preset.slugs, `Пресет «${preset.name}» (${preset.slugs.length})`, {
+        presetId: preset.id,
+      });
+    },
+    [savedFeedSets, activeFeedSet, isFeedSetDirty, clearSelectedWatchers, setSelectedWatchers, showToast]
   );
+
+  const revertActiveFeedSet = useCallback(() => {
+    if (!activeFeedSet) return;
+    void tapHaptic();
+    setSelectedWatchers(activeFeedSet.slugs, `Возвращён пресет «${activeFeedSet.name}»`, {
+      presetId: activeFeedSet.id,
+    });
+  }, [activeFeedSet, setSelectedWatchers]);
 
   const loadMetadata = useCallback(async () => {
     try {
@@ -655,7 +772,12 @@ export function useMobileWatchers() {
     clearSelectedWatchers,
     savedFeedSets,
     activeFeedSet,
+    isFeedSetDirty,
+    lastSavedSetId,
+    selectFeedSet,
     saveFeedSet,
+    resaveFeedSet,
+    revertActiveFeedSet,
     deleteFeedSet,
     recentWatchers,
     searchInput,

@@ -14,6 +14,11 @@ export class QueryNotesDto {
   @IsOptional()
   feedSlug?: string;
 
+  @ApiPropertyOptional({ description: 'Filter by multiple Feed Slugs (comma-separated)' })
+  @IsString()
+  @IsOptional()
+  feedSlugs?: string;
+
   @ApiPropertyOptional({ description: 'Filter by Target Public Feed ID' })
   @IsString()
   @IsOptional()

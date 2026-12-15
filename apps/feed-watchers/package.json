@@ -16,9 +16,24 @@
     "android:init": "tauri android init",
     "android:dev": "tauri android dev",
     "android:build": "tauri android build --apk --target aarch64",
-    "android:deploy": "powershell -ExecutionPolicy Bypass -File scripts/android-deploy.ps1"
+    "android:deploy": "powershell -ExecutionPolicy Bypass -File scripts/android-cap-deploy.ps1",
+    "android:tauri:deploy": "powershell -ExecutionPolicy Bypass -File scripts/android-deploy.ps1",
+    "cap:sync": "pnpm run build:mobile && npx cap sync android",
+    "cap:copy": "pnpm run build:mobile && npx cap copy android",
+    "cap:open:android": "npx cap open android",
+    "android:cap:build": "powershell -ExecutionPolicy Bypass -File scripts/android-cap-deploy.ps1 -SkipInstall",
+    "android:cap:deploy": "powershell -ExecutionPolicy Bypass -File scripts/android-cap-deploy.ps1"
   },
   "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/browser": "^9.0.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/keyboard": "^9.0.0",
+    "@capacitor/network": "^9.0.2",
+    "@capacitor/preferences": "^9.0.0",
+    "@capacitor/status-bar": "^9.0.2",
+    "@lemon/mobile-shell": "file:../../../lemon-universal/packages/mobile-shell",
     "@lenta/seasons-neurons": "workspace:*",
     "axios": "^1.7.9",
     "clsx": "^2.1.1",
@@ -30,6 +45,8 @@
     "tailwind-merge": "^2.6.0"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^8.7.1",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^22.13.1",
     "@types/react": "^18.3.18",

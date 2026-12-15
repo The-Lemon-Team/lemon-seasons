@@ -366,6 +366,7 @@ export interface QueryNotesParams {
   streamSource?: string;
   feedId?: string;
   feedSlug?: string;
+  feedSlugs?: string | string[];
   publicFeedId?: string;
   publicFeedSlug?: string;
   privacy?: NotePrivacy | 'all';

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lemon Watchers</string>
+    <string name="title_activity_main">Lemon Watchers</string>
+    <string name="package_name">stack.lemon.watchers.mobile</string>
+    <string name="custom_url_scheme">stack.lemon.watchers.mobile</string>
+</resources>

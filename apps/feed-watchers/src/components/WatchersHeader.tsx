@@ -18,6 +18,8 @@ import {
   WatcherFolder,
   WatcherState,
 } from '../types';
+import { SavedFeedSet } from '../mobile/feedSets';
+import { WatchersPresetsBar } from './WatchersPresetsBar';
 
 const STATUS_TABS: Array<{ id: StreamNewsStatus | 'ALL'; label: string }> = [
   { id: 'NEW', label: 'Новые' },
@@ -46,6 +48,7 @@ export interface WatchersHeaderProps {
   counts: StreamCounts;
   filteredWatchers: WatcherState[];
   selectedWatcher: string;
+  selectedWatchers?: string[];
   onWatcherChange: (slug: string) => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
@@ -53,6 +56,17 @@ export interface WatchersHeaderProps {
   selectedCategory: string;
   onCategoryChange: (slug: string) => void;
   chipsEndContent?: React.ReactNode;
+
+  // Channel Presets (Saved Feed Filter Folders)
+  savedFeedSets?: SavedFeedSet[];
+  activeFeedSet?: SavedFeedSet | null;
+  isFeedSetDirty?: boolean;
+  lastSavedSetId?: string | null;
+  onSelectFeedSet?: (id: string) => void;
+  onResaveActiveFeedSet?: () => void;
+  onRevertActiveFeedSet?: () => void;
+  onClearWatchers?: () => void;
+  onOpenPresetsSheet?: (mode?: 'browse' | 'save') => void;
 }
 
 export const WatchersHeader: React.FC<WatchersHeaderProps> = ({
@@ -75,6 +89,7 @@ export const WatchersHeader: React.FC<WatchersHeaderProps> = ({
   counts,
   filteredWatchers,
   selectedWatcher,
+  selectedWatchers = [],
   onWatcherChange,
   searchQuery,
   onSearchChange,
@@ -82,6 +97,15 @@ export const WatchersHeader: React.FC<WatchersHeaderProps> = ({
   selectedCategory,
   onCategoryChange,
   chipsEndContent,
+  savedFeedSets = [],
+  activeFeedSet = null,
+  isFeedSetDirty = false,
+  lastSavedSetId = null,
+  onSelectFeedSet,
+  onResaveActiveFeedSet,
+  onRevertActiveFeedSet,
+  onClearWatchers,
+  onOpenPresetsSheet,
 }) => {
   const chipItems: CoreChipItem[] = useMemo(
     () =>
@@ -295,10 +319,30 @@ export const WatchersHeader: React.FC<WatchersHeaderProps> = ({
         </div>
       </div>
 
+      {/* Channel Presets Bar (Saved Feed Filter Folders + Re-Save) */}
+      {watchersCount > 0 &&
+        onOpenPresetsSheet &&
+        onSelectFeedSet &&
+        onResaveActiveFeedSet &&
+        onRevertActiveFeedSet && (
+          <WatchersPresetsBar
+            presets={savedFeedSets}
+            activePreset={activeFeedSet}
+            selectedWatchers={selectedWatchers}
+            isPresetDirty={isFeedSetDirty}
+            lastSavedSetId={lastSavedSetId}
+            onSelectPreset={onSelectFeedSet}
+            onResaveActivePreset={onResaveActiveFeedSet}
+            onRevertActivePreset={onRevertActiveFeedSet}
+            onClearWatchers={onClearWatchers}
+            onOpenPresetsSheet={onOpenPresetsSheet}
+          />
+        )}
+
       {folders.length > 0 && (
         <CoreChipBar
           items={chipItems}
-          selectedId={selectedCategory}
+          selectedId={selectedWatchers.length > 0 ? '__preset__' : selectedCategory}
           onSelect={onCategoryChange}
           allChip={{ id: '', label: 'Все темы' }}
           endContent={chipsEndContent}

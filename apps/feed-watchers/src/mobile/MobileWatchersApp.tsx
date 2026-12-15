@@ -12,14 +12,24 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import {
+  dismissKeyboard,
+  isCapacitorNative,
+  notifyHaptic,
+  registerBackHandler,
+  syncStatusBar,
+  tapHaptic,
+} from '@lemon/mobile-shell';
 import { StreamNewsStatus, WatcherFolder, WatcherState, WatcherStreamItem } from '../types';
 import { useMobileWatchers } from './hooks/useMobileWatchers';
+import { autoSelectReachableWatchersMode, loadCustomUrls, loadNetworkMode } from './networkEnv';
 import { MobileTopBar } from './components/MobileTopBar';
 import { MobileNewsCard } from './components/MobileNewsCard';
 import { MobileDetailSheet } from './components/MobileDetailSheet';
 import { MobileNetworkSheet } from './components/MobileNetworkSheet';
 import { MobileFeedsSheet } from './components/MobileFeedsSheet';
 import { MobileSourcesTab } from './components/MobileSourcesTab';
+import { WatchersPresetsBar } from '../components/WatchersPresetsBar';
 
 const THEME_STORAGE_KEY = 'lemon_watchers_theme';
 
@@ -51,6 +61,7 @@ export const MobileWatchersApp: React.FC = () => {
       } catch {
         // ignore
       }
+      void syncStatusBar({ theme: 'dark', backgroundColor: '#0e1621' });
     } else {
       root.classList.remove('dark');
       try {
@@ -58,6 +69,7 @@ export const MobileWatchersApp: React.FC = () => {
       } catch {
         // ignore
       }
+      void syncStatusBar({ theme: 'light', backgroundColor: '#f4f6f9' });
     }
   }, [isDarkMode]);
 
@@ -68,9 +80,56 @@ export const MobileWatchersApp: React.FC = () => {
   const [isBatchBusy, setIsBatchBusy] = useState(false);
   const [detailItem, setDetailItem] = useState<WatcherStreamItem | null>(null);
   const [networkSheetOpen, setNetworkSheetOpen] = useState(false);
-  const [feedsSheetOpen, setFeedsSheetOpen] = useState(false);
+  const [feedsSheetMode, setFeedsSheetMode] = useState<'browse' | 'save' | null>(null);
+  const feedsSheetOpen = feedsSheetMode !== null;
 
   const w = useMobileWatchers();
+
+  // On native start, auto-select reachable LAN vs Tailscale endpoint using @lemon/mobile-shell
+  useEffect(() => {
+    if (!isCapacitorNative()) return;
+    const initialMode = loadNetworkMode();
+    const customUrls = loadCustomUrls();
+    void autoSelectReachableWatchersMode(initialMode, customUrls).then((res) => {
+      if (res.mode !== initialMode && res.probe.ok) {
+        w.setNetworkMode(res.mode);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Native Android hardware back button handling via @lemon/mobile-shell
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (detailItem) {
+        setDetailItem(null);
+        return true;
+      }
+      if (networkSheetOpen) {
+        setNetworkSheetOpen(false);
+        return true;
+      }
+      if (feedsSheetOpen) {
+        setFeedsSheetMode(null);
+        return true;
+      }
+      if (selectMode) {
+        setSelectMode(false);
+        setSelectedIds(new Set());
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        void dismissKeyboard();
+        return true;
+      }
+      if (activeTab !== 'feed') {
+        setActiveTab('feed');
+        return true;
+      }
+      return false;
+    }, 50);
+  }, [detailItem, networkSheetOpen, feedsSheetOpen, selectMode, searchOpen, activeTab]);
 
   const folderMap = useMemo(() => {
     const map = new Map<string, WatcherFolder>();
@@ -111,9 +170,11 @@ export const MobileWatchersApp: React.FC = () => {
 
   const handleBatchPromote = useCallback(async () => {
     if (isBatchBusy || selectedIds.size === 0) return;
+    void tapHaptic('medium');
     setIsBatchBusy(true);
     try {
       await w.batchPromote(Array.from(selectedIds));
+      void notifyHaptic('success');
       exitSelectMode();
     } finally {
       setIsBatchBusy(false);
@@ -122,6 +183,7 @@ export const MobileWatchersApp: React.FC = () => {
 
   const handleBatchDismiss = useCallback(async () => {
     if (isBatchBusy || selectedIds.size === 0) return;
+    void tapHaptic('light');
     setIsBatchBusy(true);
     try {
       await w.batchDismiss(Array.from(selectedIds));
@@ -218,6 +280,29 @@ export const MobileWatchersApp: React.FC = () => {
               })}
             </div>
 
+            {/* Saved Channel Presets Strip (1-tap switching & re-save on main screen) */}
+            {w.watchers.length > 0 && (
+              <WatchersPresetsBar
+                presets={w.savedFeedSets}
+                activePreset={w.activeFeedSet}
+                selectedWatchers={w.selectedWatchers}
+                isPresetDirty={w.isFeedSetDirty}
+                lastSavedSetId={w.lastSavedSetId}
+                onSelectPreset={(id) => {
+                  exitSelectMode();
+                  w.selectFeedSet(id);
+                }}
+                onResaveActivePreset={() => {
+                  if (w.activeFeedSet) {
+                    w.resaveFeedSet(w.activeFeedSet.id, w.selectedWatchers);
+                  }
+                }}
+                onRevertActivePreset={w.revertActiveFeedSet}
+                onClearWatchers={w.clearSelectedWatchers}
+                onOpenPresetsSheet={(mode = 'browse') => setFeedsSheetMode(mode)}
+              />
+            )}
+
             {/* Feed picker pill + Category chips */}
             {(w.folders.length > 0 || w.watchers.length > 0) && (
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -226,7 +311,7 @@ export const MobileWatchersApp: React.FC = () => {
                   <div className="inline-flex items-center rounded-full bg-[#2481cc] text-white text-xs font-semibold shrink-0 shadow-xs">
                     <button
                       type="button"
-                      onClick={() => setFeedsSheetOpen(true)}
+                      onClick={() => setFeedsSheetMode('browse')}
                       className="inline-flex items-center gap-1 pl-3 pr-1.5 py-1.5"
                     >
                       {w.activeFeedSet ? (
@@ -249,7 +334,7 @@ export const MobileWatchersApp: React.FC = () => {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setFeedsSheetOpen(true)}
+                    onClick={() => setFeedsSheetMode('browse')}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-colors bg-[#2481cc]/12 text-[#2481cc] dark:text-[#64b5f6] border border-[#2481cc]/30"
                   >
                     <Radio className="w-3.5 h-3.5" />
@@ -542,18 +627,21 @@ export const MobileWatchersApp: React.FC = () => {
 
       <MobileFeedsSheet
         isOpen={feedsSheetOpen}
-        onClose={() => setFeedsSheetOpen(false)}
+        initialMode={feedsSheetMode || 'browse'}
+        onClose={() => setFeedsSheetMode(null)}
         folders={w.folders}
         watchers={w.watchers}
         initialCategory={w.selectedCategory}
         selectedWatchers={w.selectedWatchers}
         savedFeedSets={w.savedFeedSets}
+        activeFeedSet={w.activeFeedSet}
         recentWatchers={w.recentWatchers}
-        onApplyWatchers={(slugs, toastLabel) => {
+        onApplyWatchers={(slugs, toastLabel, options) => {
           exitSelectMode();
-          w.setSelectedWatchers(slugs, toastLabel);
+          w.setSelectedWatchers(slugs, toastLabel, options);
         }}
         onSaveFeedSet={w.saveFeedSet}
+        onResaveFeedSet={(id, slugs, patch) => w.resaveFeedSet(id, slugs, patch)}
         onDeleteFeedSet={w.deleteFeedSet}
       />
     </div>

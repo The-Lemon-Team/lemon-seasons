@@ -4,6 +4,21 @@ import { WatchersApiClient, WatchersNeuron, WatchersNeuronState } from '@lenta/s
 import { watchersStreamApi } from '../api/watchersStreamApi';
 import { CreateWatcherInput, StreamLiveEvent, StreamNewsStatus } from '../types';
 import { parseWatchersRoute, pushWatchersRoute } from '../utils/watchersRouter';
+import {
+  createFeedSetItem,
+  findMatchingFeedSet,
+  hydrateSavedFeedSetsFromNative,
+  loadActiveFeedSetId,
+  loadRecentWatchers,
+  loadSavedFeedSets,
+  normalizeSlugList,
+  recordRecentWatchers,
+  sameSlugSet,
+  SavedFeedSet,
+  saveActiveFeedSetId,
+  saveSavedFeedSets,
+  updateFeedSetItem,
+} from '../mobile/feedSets';
 
 const PAGE_SIZE = 30;
 
@@ -31,7 +46,23 @@ export function useWatchersStream(options: UseWatchersStreamOptions = {}) {
   const [internalCategory, setInternalCategory] = useState<string>(() =>
     externalCategory !== undefined ? externalCategory : initialRoute.category
   );
-  const [selectedWatcher, setSelectedWatcherState] = useState<string>(() => initialRoute.watcher);
+  const [selectedWatchers, setSelectedWatchersState] = useState<string[]>(() =>
+    initialRoute.watchers && initialRoute.watchers.length > 0
+      ? initialRoute.watchers
+      : initialRoute.watcher
+      ? [initialRoute.watcher]
+      : []
+  );
+  const selectedWatcher = selectedWatchers.length === 1 ? selectedWatchers[0] : '';
+
+  const [savedFeedSets, setSavedFeedSets] = useState<SavedFeedSet[]>(() => loadSavedFeedSets());
+  const [activeFeedSetId, setActiveFeedSetIdState] = useState<string | null>(() => {
+    const savedId = loadActiveFeedSetId();
+    if (!savedId) return null;
+    return loadSavedFeedSets().some((s) => s.id === savedId) ? savedId : null;
+  });
+  const [lastSavedSetId, setLastSavedSetId] = useState<string | null>(null);
+  const [recentWatchers, setRecentWatchers] = useState<string[]>(() => loadRecentWatchers());
   const [statusFilter, setStatusFilterState] = useState<StreamNewsStatus | 'ALL'>(
     () => initialRoute.status
   );
@@ -54,6 +85,31 @@ export function useWatchersStream(options: UseWatchersStreamOptions = {}) {
     });
   }, [neuron]);
 
+  const setActiveFeedSetId = useCallback((id: string | null) => {
+    setActiveFeedSetIdState(id);
+    saveActiveFeedSetId(id);
+  }, []);
+
+  useEffect(() => {
+    if (savedFeedSets.length > 0) return;
+    let cancelled = false;
+    void hydrateSavedFeedSetsFromNative().then((nativeSets) => {
+      if (!cancelled && nativeSets && nativeSets.length > 0) {
+        setSavedFeedSets(nativeSets);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!lastSavedSetId) return;
+    const timer = window.setTimeout(() => setLastSavedSetId(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [lastSavedSetId]);
+
   // Listen to browser Back/Forward navigation
   useEffect(() => {
     const handlePopState = () => {
@@ -61,7 +117,13 @@ export function useWatchersStream(options: UseWatchersStreamOptions = {}) {
       if (!embedded) {
         setInternalCategory(parsed.category);
       }
-      setSelectedWatcherState(parsed.watcher);
+      setSelectedWatchersState(
+        parsed.watchers && parsed.watchers.length > 0
+          ? parsed.watchers
+          : parsed.watcher
+          ? [parsed.watcher]
+          : []
+      );
       setStatusFilterState(parsed.status);
       setSearchQueryState(parsed.search);
       setIsManagerRouteOpen(parsed.manage);
@@ -75,16 +137,26 @@ export function useWatchersStream(options: UseWatchersStreamOptions = {}) {
       patch: Partial<{
         category: string;
         watcher: string;
+        watchers: string[];
         status: StreamNewsStatus | 'ALL';
         search: string;
         manage: boolean;
       }>,
       replace = false
     ) => {
+      const nextWatchers =
+        patch.watchers !== undefined
+          ? patch.watchers
+          : patch.watcher !== undefined
+          ? patch.watcher
+            ? [patch.watcher]
+            : []
+          : selectedWatchers;
       pushWatchersRoute(
         {
           category: patch.category ?? selectedCategory,
-          watcher: patch.watcher ?? selectedWatcher,
+          watcher: nextWatchers.length === 1 ? nextWatchers[0] : '',
+          watchers: nextWatchers,
           status: patch.status ?? statusFilter,
           search: patch.search ?? searchQuery,
           manage: patch.manage ?? isManagerRouteOpen,
@@ -92,28 +164,163 @@ export function useWatchersStream(options: UseWatchersStreamOptions = {}) {
         { embedded, replace }
       );
     },
-    [selectedCategory, selectedWatcher, statusFilter, searchQuery, isManagerRouteOpen, embedded]
+    [selectedCategory, selectedWatchers, statusFilter, searchQuery, isManagerRouteOpen, embedded]
   );
 
   const setSelectedCategory = useCallback(
     (slug: string) => {
+      setActiveFeedSetId(null);
+      setSelectedWatchersState([]);
       if (embedded && onExternalCategoryChange) {
         onExternalCategoryChange(slug || undefined);
+        syncRoute({ category: slug, watchers: [] });
       } else {
         setInternalCategory(slug);
-        syncRoute({ category: slug, watcher: '' });
+        syncRoute({ category: slug, watchers: [] });
       }
     },
-    [embedded, onExternalCategoryChange, syncRoute]
+    [embedded, onExternalCategoryChange, setActiveFeedSetId, syncRoute]
+  );
+
+  const setSelectedWatchers = useCallback(
+    (
+      slugs: string[],
+      options?: { presetId?: string | null; keepActivePreset?: boolean }
+    ) => {
+      const normalized = normalizeSlugList(slugs);
+      setSelectedWatchersState(normalized);
+      if (normalized.length === 0) {
+        setActiveFeedSetId(null);
+      } else {
+        setRecentWatchers((prev) => recordRecentWatchers(prev, normalized));
+        if (options?.presetId !== undefined) {
+          setActiveFeedSetId(options.presetId);
+        } else if (!options?.keepActivePreset) {
+          const matched = findMatchingFeedSet(normalized, savedFeedSets);
+          setActiveFeedSetId(matched ? matched.id : null);
+        }
+        // Clear category when multi-watcher preset is applied across folders
+        if (normalized.length > 1 && selectedCategory) {
+          if (embedded && onExternalCategoryChange) {
+            onExternalCategoryChange(undefined);
+          } else {
+            setInternalCategory('');
+          }
+          syncRoute({ category: '', watchers: normalized });
+          return;
+        }
+      }
+      syncRoute({ watchers: normalized });
+    },
+    [
+      savedFeedSets,
+      selectedCategory,
+      embedded,
+      onExternalCategoryChange,
+      setActiveFeedSetId,
+      syncRoute,
+    ]
   );
 
   const setSelectedWatcher = useCallback(
     (slug: string) => {
-      setSelectedWatcherState(slug);
-      syncRoute({ watcher: slug });
+      const clean = slug.trim();
+      if (!clean) {
+        setSelectedWatchers([], { presetId: null });
+      } else {
+        setSelectedWatchers([clean], { keepActivePreset: Boolean(activeFeedSetId) });
+      }
     },
-    [syncRoute]
+    [activeFeedSetId, setSelectedWatchers]
   );
+
+  const clearSelectedWatchers = useCallback(() => {
+    setSelectedWatchers([], { presetId: null });
+  }, [setSelectedWatchers]);
+
+  const activeFeedSet = useMemo(() => {
+    if (activeFeedSetId) {
+      const anchored = savedFeedSets.find((s) => s.id === activeFeedSetId);
+      if (anchored) return anchored;
+    }
+    return findMatchingFeedSet(selectedWatchers, savedFeedSets) || null;
+  }, [activeFeedSetId, selectedWatchers, savedFeedSets]);
+
+  const isFeedSetDirty = useMemo(() => {
+    if (!activeFeedSet || selectedWatchers.length === 0) return false;
+    return !sameSlugSet(selectedWatchers, activeFeedSet.slugs);
+  }, [activeFeedSet, selectedWatchers]);
+
+  const selectFeedSet = useCallback(
+    (id: string) => {
+      const preset = savedFeedSets.find((s) => s.id === id);
+      if (!preset) return;
+      if (activeFeedSet?.id === preset.id && !isFeedSetDirty) {
+        clearSelectedWatchers();
+        return;
+      }
+      setSelectedWatchers(preset.slugs, { presetId: preset.id });
+    },
+    [savedFeedSets, activeFeedSet, isFeedSetDirty, clearSelectedWatchers, setSelectedWatchers]
+  );
+
+  const saveFeedSet = useCallback(
+    (name: string, slugs: string[], emoji?: string) => {
+      const created = createFeedSetItem({ name, emoji, slugs });
+      if (!created) return null;
+      setSavedFeedSets((prev) => {
+        const next = [created, ...prev.filter((s) => s.name.toLowerCase() !== created.name.toLowerCase())];
+        saveSavedFeedSets(next);
+        return next;
+      });
+      setActiveFeedSetId(created.id);
+      setLastSavedSetId(created.id);
+      setSelectedWatchers(created.slugs, { presetId: created.id });
+      return created;
+    },
+    [setActiveFeedSetId, setSelectedWatchers]
+  );
+
+  const resaveFeedSet = useCallback(
+    (id: string, slugs?: string[], patch?: { name?: string; emoji?: string }) => {
+      const target = savedFeedSets.find((s) => s.id === id);
+      if (!target) return null;
+      const nextSlugs = normalizeSlugList(slugs ?? selectedWatchers);
+      if (nextSlugs.length === 0) return null;
+      const updated = updateFeedSetItem(target, { ...patch, slugs: nextSlugs });
+      setSavedFeedSets((prev) => {
+        const next = prev.map((s) => (s.id === id ? updated : s));
+        saveSavedFeedSets(next);
+        return next;
+      });
+      setActiveFeedSetId(updated.id);
+      setLastSavedSetId(updated.id);
+      if (slugs !== undefined) {
+        setSelectedWatchers(updated.slugs, { presetId: updated.id });
+      }
+      return updated;
+    },
+    [savedFeedSets, selectedWatchers, setActiveFeedSetId, setSelectedWatchers]
+  );
+
+  const deleteFeedSet = useCallback(
+    (id: string) => {
+      setSavedFeedSets((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        saveSavedFeedSets(next);
+        return next;
+      });
+      if (activeFeedSetId === id) {
+        setActiveFeedSetId(null);
+      }
+    },
+    [activeFeedSetId, setActiveFeedSetId]
+  );
+
+  const revertActiveFeedSet = useCallback(() => {
+    if (!activeFeedSet) return;
+    setSelectedWatchers(activeFeedSet.slugs, { presetId: activeFeedSet.id });
+  }, [activeFeedSet, setSelectedWatchers]);
 
   const setStatusFilter = useCallback(
     (status: StreamNewsStatus | 'ALL') => {
@@ -141,21 +348,21 @@ export function useWatchersStream(options: UseWatchersStreamOptions = {}) {
 
   useEffect(() => {
     neuron.loadInitial({
-      categories: selectedCategory ? [selectedCategory] : undefined,
-      watchers: selectedWatcher ? [selectedWatcher] : undefined,
+      categories: selectedWatchers.length === 0 && selectedCategory ? [selectedCategory] : undefined,
+      watchers: selectedWatchers.length > 0 ? selectedWatchers : undefined,
       status: statusFilter,
       search: searchQuery || undefined,
     });
-  }, [neuron, selectedCategory, selectedWatcher, statusFilter, searchQuery]);
+  }, [neuron, selectedCategory, selectedWatchers, statusFilter, searchQuery]);
 
   const sseUrl = useMemo(
     () =>
       watchersStreamApi.getSseUrl({
-        categories: selectedCategory ? [selectedCategory] : undefined,
-        watchers: selectedWatcher ? [selectedWatcher] : undefined,
+        categories: selectedWatchers.length === 0 && selectedCategory ? [selectedCategory] : undefined,
+        watchers: selectedWatchers.length > 0 ? selectedWatchers : undefined,
         replay: 0,
       }),
-    [selectedCategory, selectedWatcher]
+    [selectedCategory, selectedWatchers]
   );
 
   const handleSseEvent = useCallback(
@@ -203,6 +410,19 @@ export function useWatchersStream(options: UseWatchersStreamOptions = {}) {
     setSelectedCategory,
     selectedWatcher,
     setSelectedWatcher,
+    selectedWatchers,
+    setSelectedWatchers,
+    clearSelectedWatchers,
+    savedFeedSets,
+    activeFeedSet,
+    isFeedSetDirty,
+    lastSavedSetId,
+    recentWatchers,
+    selectFeedSet,
+    saveFeedSet,
+    resaveFeedSet,
+    deleteFeedSet,
+    revertActiveFeedSet,
     statusFilter,
     setStatusFilter,
     searchQuery,

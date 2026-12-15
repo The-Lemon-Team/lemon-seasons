@@ -83,6 +83,7 @@ export class NotesQueryBuilder {
     const {
       feedId,
       feedSlug,
+      feedSlugs,
       publicFeedId,
       publicFeedSlug,
       appMode,
@@ -267,6 +268,71 @@ export class NotesQueryBuilder {
           andConditions.push({ feed: { slug: { in: matchingSlugs }, deletedAt: null } });
         } else {
           andConditions.push({ feed: { slug: feedSlug, deletedAt: null } });
+        }
+      }
+    } else if (feedSlugs && feedSlugs.trim().length > 0) {
+      const requestedSlugs = Array.from(
+        new Set(
+          feedSlugs
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => s && s !== 'all' && s !== 'general'),
+        ),
+      );
+
+      if (requestedSlugs.length > 0) {
+        const candidatePool = Array.from(
+          new Set(
+            requestedSlugs.flatMap((slug) => [
+              slug,
+              ...getCandidateSlugVariants(slug),
+              ...(LEGACY_FEED_SLUG_ALIASES[slug] || []),
+            ]),
+          ),
+        );
+
+        const matchedFeeds =
+          typeof this.prisma.feed.findMany === 'function'
+            ? await this.prisma.feed.findMany({
+                where: { slug: { in: candidatePool }, deletedAt: null },
+                select: { id: true, slug: true, folderPaths: true, hashtags: true },
+              })
+            : [];
+
+        const perFeedClauses: Prisma.NoteWhereInput[] = [];
+        const matchedFeedIds = new Set<string>();
+
+        for (const reqSlug of requestedSlugs) {
+          const variants = new Set(
+            [reqSlug, ...getCandidateSlugVariants(reqSlug), ...(LEGACY_FEED_SLUG_ALIASES[reqSlug] || [])].map(
+              (v) => v.toLowerCase(),
+            ),
+          );
+          const dbMatches = matchedFeeds.filter(
+            (f) => f.slug && variants.has(f.slug.toLowerCase()),
+          );
+
+          if (dbMatches.length > 0) {
+            for (const f of dbMatches) {
+              if (!matchedFeedIds.has(f.id)) {
+                matchedFeedIds.add(f.id);
+                perFeedClauses.push(this.buildFeedCondition(f));
+              }
+            }
+          } else {
+            const matchingAliases = LEGACY_FEED_SLUG_ALIASES[reqSlug];
+            if (matchingAliases) {
+              perFeedClauses.push({ feed: { slug: { in: matchingAliases }, deletedAt: null } });
+            } else {
+              perFeedClauses.push({ feed: { slug: reqSlug, deletedAt: null } });
+            }
+          }
+        }
+
+        if (perFeedClauses.length === 1) {
+          andConditions.push(perFeedClauses[0]);
+        } else if (perFeedClauses.length > 1) {
+          andConditions.push({ OR: perFeedClauses });
         }
       }
     } else if (query.streamSource && query.streamSource !== 'all') {

@@ -7,6 +7,7 @@ async function build(query: Record<string, any>, isAdmin = false, prismaOver: Re
     feed: {
       findUnique: vi.fn(async () => null),
       findFirst: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
       ...prismaOver,
     },
   };
@@ -151,6 +152,38 @@ describe('NotesQueryBuilder', () => {
     it('feedId takes precedence over feedSlug', async () => {
       const { prisma } = await build({ feedId: 'f1', feedSlug: 's' }, true);
       expect(prisma.feed.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('by feedSlugs combines multiple DB feeds and fallback slugs with OR', async () => {
+      const { and, prisma } = await build({ feedSlugs: 'spark-ai, custom-channel' }, true, {
+        findMany: vi.fn(async () => [
+          { id: 'f-ai', slug: 'spark-ai', folderPaths: ['Spark/AI'], hashtags: ['ai'] },
+        ]),
+      });
+      expect(prisma.feed.findMany).toHaveBeenCalledTimes(1);
+      const multiCond = and.find((c) => Array.isArray(c.OR) && c.OR.length === 2);
+      expect(multiCond).toBeDefined();
+      expect(JSON.stringify(multiCond.OR)).toContain('"feedId":"f-ai"');
+      expect(multiCond.OR).toContainEqual({ feed: { slug: 'custom-channel', deletedAt: null } });
+    });
+
+    it('by feedSlugs expands legacy aliases when DB feed is absent', async () => {
+      const { and } = await build({ feedSlugs: 'wiki, unknown-slug' }, true);
+      const multiCond = and.find((c) => Array.isArray(c.OR) && c.OR.length === 2);
+      expect(multiCond).toBeDefined();
+      expect(multiCond.OR).toContainEqual({
+        feed: { slug: { in: ['wiki', 'wiki-history', 'wikipedia'] }, deletedAt: null },
+      });
+      expect(multiCond.OR).toContainEqual({ feed: { slug: 'unknown-slug', deletedAt: null } });
+    });
+
+    it('prefers explicit feedSlugs over streamSource scoping', async () => {
+      const { and } = await build({ streamSource: 'entertainment', feedSlugs: 'spark-ai,spark-habr' }, true);
+      const multiCond = and.find((c) => Array.isArray(c.OR) && c.OR.length === 2);
+      expect(multiCond).toBeDefined();
+      expect(JSON.stringify(multiCond.OR)).toContain('spark-ai');
+      expect(JSON.stringify(multiCond.OR)).toContain('spark-habr');
+      expect(JSON.stringify(and)).not.toContain('"cinema"');
     });
 
     it('publicFeedId takes precedence over publicFeedSlug', async () => {

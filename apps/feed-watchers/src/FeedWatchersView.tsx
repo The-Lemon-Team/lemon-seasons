@@ -16,6 +16,7 @@ import { WatchersHeader } from './components/WatchersHeader';
 import { WatchersStatusBanner } from './components/WatchersStatusBanner';
 import { WatchersBatchBar } from './components/WatchersBatchBar';
 import { WatchersManagerModal } from './components/WatchersManagerModal';
+import { MobileFeedsSheet } from './mobile/components/MobileFeedsSheet';
 
 export interface FeedWatchersViewProps {
   isDarkMode: boolean;
@@ -48,6 +49,19 @@ export const FeedWatchersView: React.FC<FeedWatchersViewProps> = ({
     setSelectedCategory,
     selectedWatcher,
     setSelectedWatcher,
+    selectedWatchers,
+    setSelectedWatchers,
+    clearSelectedWatchers,
+    savedFeedSets,
+    activeFeedSet,
+    isFeedSetDirty,
+    lastSavedSetId,
+    recentWatchers,
+    selectFeedSet,
+    saveFeedSet,
+    resaveFeedSet,
+    deleteFeedSet,
+    revertActiveFeedSet,
     statusFilter,
     setStatusFilter,
     searchQuery,
@@ -102,6 +116,7 @@ export const FeedWatchersView: React.FC<FeedWatchersViewProps> = ({
   );
   const [isBatchMutating, setIsBatchMutating] = useState(false);
   const [managerCategory, setManagerCategory] = useState<string | undefined>(undefined);
+  const [presetsSheetMode, setPresetsSheetMode] = useState<'browse' | 'save' | null>(null);
 
   const handleOpenManager = useCallback(
     (categorySlug?: string) => {
@@ -300,6 +315,7 @@ export const FeedWatchersView: React.FC<FeedWatchersViewProps> = ({
         counts={counts}
         filteredWatchers={filteredWatchers}
         selectedWatcher={selectedWatcher}
+        selectedWatchers={selectedWatchers}
         onWatcherChange={setSelectedWatcher}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
@@ -307,9 +323,24 @@ export const FeedWatchersView: React.FC<FeedWatchersViewProps> = ({
         selectedCategory={selectedCategory}
         onCategoryChange={(slug) => {
           setSelectedCategory(slug);
-          setSelectedWatcher('');
         }}
         chipsEndContent={chipsEndContent}
+        savedFeedSets={savedFeedSets}
+        activeFeedSet={activeFeedSet}
+        isFeedSetDirty={isFeedSetDirty}
+        lastSavedSetId={lastSavedSetId}
+        onSelectFeedSet={(id) => {
+          clearSelection();
+          selectFeedSet(id);
+        }}
+        onResaveActiveFeedSet={() => {
+          if (activeFeedSet) {
+            resaveFeedSet(activeFeedSet.id, selectedWatchers);
+          }
+        }}
+        onRevertActiveFeedSet={revertActiveFeedSet}
+        onClearWatchers={clearSelectedWatchers}
+        onOpenPresetsSheet={(mode = 'browse') => setPresetsSheetMode(mode)}
       />
 
       <WatchersStatusBanner
@@ -432,12 +463,32 @@ export const FeedWatchersView: React.FC<FeedWatchersViewProps> = ({
         onUpdateWatcher={updateWatcher}
       />
 
+      <MobileFeedsSheet
+        isOpen={presetsSheetMode !== null}
+        initialMode={presetsSheetMode || 'browse'}
+        onClose={() => setPresetsSheetMode(null)}
+        folders={folders}
+        watchers={watchers}
+        initialCategory={selectedCategory}
+        selectedWatchers={selectedWatchers}
+        savedFeedSets={savedFeedSets}
+        activeFeedSet={activeFeedSet}
+        recentWatchers={recentWatchers}
+        onApplyWatchers={(slugs, _label, options) => {
+          clearSelection();
+          setSelectedWatchers(slugs, options);
+        }}
+        onSaveFeedSet={(name, slugs, emoji) => saveFeedSet(name, slugs, emoji)}
+        onResaveFeedSet={(id, slugs, patch) => resaveFeedSet(id, slugs, patch)}
+        onDeleteFeedSet={deleteFeedSet}
+      />
+
       <CoreFeedDetailModal
         entry={selectedEntry}
         onClose={() => setSelectedEntry(null)}
         slots={detailSlots}
         onSelectTag={(tag) => setSearchQuery(tag)}
-        disableEscClose={isManagerOpen}
+        disableEscClose={isManagerOpen || presetsSheetMode !== null}
       />
     </>
   );

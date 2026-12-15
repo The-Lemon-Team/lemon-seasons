@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, EyeOff, Loader2, Send, X } from 'lucide-react';
+import { openExternalUrl, tapHaptic } from '@lemon/mobile-shell';
 import { WatcherFolder, WatcherStreamItem } from '../../types';
 import { formatDateTime } from '../utils/formatTime';
 import { decodeHtmlEntities } from '../utils/decodeHtml';
@@ -137,6 +138,13 @@ export const MobileDetailSheet: React.FC<MobileDetailSheetProps> = ({
               href={item.url}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                if (item.url) {
+                  e.preventDefault();
+                  void tapHaptic('light');
+                  void openExternalUrl(item.url);
+                }
+              }}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2481cc] dark:text-[#64b5f6] pt-1"
             >
               <ExternalLink className="w-3.5 h-3.5" />

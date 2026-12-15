@@ -3,6 +3,7 @@ import { StreamNewsStatus } from '../types';
 export interface WatchersRouteState {
   category: string;
   watcher: string;
+  watchers?: string[];
   status: StreamNewsStatus | 'ALL';
   search: string;
   manage: boolean;
@@ -30,13 +31,27 @@ export function parseWatchersRoute(
     : 'NEW';
 
   const watcher = params.get('watcher') || '';
+  const watchersParam = params.get('watchers') || '';
+  const parsedWatchers = watchersParam
+    ? Array.from(
+        new Set(
+          watchersParam
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      )
+    : watcher
+    ? [watcher]
+    : [];
   const searchQuery = params.get('q') || params.get('search') || '';
   const manageParam = (params.get('manage') || '').toLowerCase();
   const manage = manageParam === '1' || manageParam === 'true';
 
   return {
     category,
-    watcher,
+    watcher: parsedWatchers.length === 1 ? parsedWatchers[0] : '',
+    watchers: parsedWatchers,
     status,
     search: searchQuery,
     manage,
@@ -58,10 +73,21 @@ export function buildWatchersRouteUrl(
     params.delete('status');
   }
 
-  if (state.watcher) {
-    params.set('watcher', state.watcher);
+  const normalizedWatchers = Array.isArray(state.watchers)
+    ? Array.from(new Set(state.watchers.map((s) => s.trim()).filter(Boolean)))
+    : state.watcher
+    ? [state.watcher]
+    : [];
+
+  if (normalizedWatchers.length > 1) {
+    params.delete('watcher');
+    params.set('watchers', normalizedWatchers.join(','));
+  } else if (normalizedWatchers.length === 1) {
+    params.set('watcher', normalizedWatchers[0]);
+    params.delete('watchers');
   } else {
     params.delete('watcher');
+    params.delete('watchers');
   }
 
   if (state.search.trim()) {
