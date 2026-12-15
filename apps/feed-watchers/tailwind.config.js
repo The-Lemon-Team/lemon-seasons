@@ -2,6 +2,7 @@
 export default {
   content: [
     './index.html',
+    './mobile.html',
     './src/**/*.{js,ts,jsx,tsx}',
     '../feed-app/src/core/**/*.{js,ts,jsx,tsx}',
     '../feed-app/src/components/common/SymbolIcon.tsx',
